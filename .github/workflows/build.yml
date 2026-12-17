@@ -1,0 +1,27 @@
+name: Build firmware
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install platformio==6.1.16 esptool==4.8.1
+      - run: pio run
+      - name: Merge into one file
+        run: |
+          B=.pio/build/cyd
+          python -m esptool --chip esp32 merge_bin -o door-test.bin \
+            --flash_mode dio --flash_size 4MB \
+            0x1000 $B/bootloader.bin \
+            0x8000 $B/partitions.bin \
+            0xe000 $HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
+            0x10000 $B/firmware.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: door-test
+          path: door-test.bin
