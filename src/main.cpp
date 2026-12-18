@@ -26,7 +26,7 @@ bool setupMode = false;
 int lastReading, doorState;
 unsigned long changedAt = 0, lastAlert = 0, lastTry = 0, bootDown = 0, lastWifiTry = 0, playStart = 0;
 bool pending = false, everAlerted = false, readySent = false, wifiShown = false;
-bool btStarted = false, lastSpkConn = false;
+bool speakerOn = false, lastSpkConn = false;
 int tries = 0, readyTries = 0;
 
 // ---------------- alert sound (generated in code, no files) ----------------
@@ -74,7 +74,7 @@ int32_t getFrames(Frame *frame, int32_t count) {
 }
 
 void startSound() {
-  if (!btStarted || playing || !a2dp.is_connected()) return;
+  if (!speakerOn || playing || !a2dp.is_connected()) return;
   playPos = 0;
   playStart = millis();
   playing = true;
@@ -91,7 +91,7 @@ void draw() {
   tft.drawString(WiFi.status() == WL_CONNECTED ? "WiFi: OK" : "WiFi: connecting...", 160, 110, 4);
   tft.drawString("LINE: " + lineStatus, 160, 150, 4);
   String sp = spk.isEmpty() ? "SPK: off"
-              : !btStarted ? "SPK: starting..."
+              : !speakerOn ? "SPK: starting..."
               : a2dp.is_connected() ? "SPK: connected" : "SPK: searching...";
   tft.drawString(sp, 160, 190, 4);
   tft.drawString("heap " + String(ESP.getFreeHeap() / 1024) + "k", 160, 226, 2);
@@ -172,7 +172,7 @@ void startSetup() {
 }
 
 void startBt() {
-  btStarted = true;
+  speakerOn = true;
   a2dp.set_auto_reconnect(true);
   a2dp.set_data_callback_in_frames(getFrames);
   a2dp.set_volume(100);
@@ -239,8 +239,8 @@ void loop() {
   }
 
   // speaker
-  if (!btStarted && !spk.isEmpty() && (readySent || readyTries >= MAX_TRIES || now > 45000)) startBt();
-  bool conn = btStarted && a2dp.is_connected();
+  if (!speakerOn && !spk.isEmpty() && (readySent || readyTries >= MAX_TRIES || now > 45000)) startBt();
+  bool conn = speakerOn && a2dp.is_connected();
   if (conn != lastSpkConn) { lastSpkConn = conn; draw(); }
   if (playing && now - playStart > 4000) playing = false;   // safety if the speaker dropped mid-sound
 
