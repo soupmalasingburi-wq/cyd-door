@@ -21,7 +21,10 @@ jobs:
             0x8000 $B/partitions.bin \
             0xe000 $HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin \
             0x10000 $B/firmware.bin
+          cp $B/firmware.bin door-app.bin
       - uses: actions/upload-artifact@v4
         with:
           name: door-test
-          path: door-test.bin
+          path: |
+            door-test.bin
+            door-app.bin
