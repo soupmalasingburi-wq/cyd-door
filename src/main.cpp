@@ -6,13 +6,14 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
+#include "esp_bt.h"
 #include "BluetoothA2DPSource.h"
 
 const int SENSOR_PIN = 27;                  // MC-38: GPIO27 <-> GND
 const int BOOT_PIN = 0;                     // short press = test sound, hold 3 s = erase settings
 const unsigned long DEBOUNCE_MS = 50;
 const unsigned long COOLDOWN_MS = 30000;    // minimum gap between LINE alerts
-const unsigned long RETRY_MS = 10000;
+const unsigned long RETRY_MS = 5000;
 const int MAX_TRIES = 3;
 
 TFT_eSPI tft;
@@ -28,11 +29,16 @@ unsigned long changedAt = 0, lastAlert = 0, lastTry = 0, bootDown = 0, lastWifiT
 bool pending = false, everAlerted = false, readySent = false, wifiShown = false;
 bool speakerOn = false, lastSpkConn = false;
 int tries = 0, readyTries = 0;
+int lastHttpCode = 0;
+bool recovered = false;
+RTC_NOINIT_ATTR uint32_t rtcMagic;          // survives a software restart
+RTC_NOINIT_ATTR uint32_t rtcPending;
+const uint32_t MAGIC = 0xA5A55A5A;
 
 // ---------------- alert sound (generated in code, no files) ----------------
 const float SR = 44100.0f;
 const uint32_t TOTAL = (uint32_t)(2.1f * 44100.0f);
-const float VOL = 0.8f;
+const float VOL = 0.4f;                     // speaker loudness 0.0 - 1.0
 volatile bool playing = false;
 volatile uint32_t playPos = 0;
 
@@ -94,7 +100,7 @@ void draw() {
               : !speakerOn ? "SPK: starting..."
               : a2dp.is_connected() ? "SPK: connected" : "SPK: searching...";
   tft.drawString(sp, 160, 190, 4);
-  tft.drawString("heap " + String(ESP.getFreeHeap() / 1024) + "k", 160, 226, 2);
+  tft.drawString("heap " + String(ESP.getFreeHeap() / 1024) + "k  blk " + String(ESP.getMaxAllocHeap() / 1024) + "k", 160, 226, 2);
 }
 
 // ---------------- LINE ----------------
@@ -102,7 +108,10 @@ bool sendLine(const String &text) {
   Serial.printf("heap before send: %u\n", ESP.getFreeHeap());
   WiFiClientSecure client;
   client.setInsecure();                     // server certificate is not verified
+  client.setTimeout(15);
   HTTPClient http;
+  http.setConnectTimeout(10000);
+  http.setTimeout(15000);
   int code = -1;
   if (http.begin(client, "https://api.line.me/v2/bot/message/push")) {
     http.addHeader("Content-Type", "application/json");
@@ -112,6 +121,7 @@ bool sendLine(const String &text) {
     Serial.printf("LINE HTTP %d %s\n", code, code > 0 ? http.getString().c_str() : "");
     http.end();
   }
+  lastHttpCode = code;
   lineStatus = (code == 200) ? "SENT" : "ERROR " + String(code);
   draw();
   return code == 200;
@@ -183,6 +193,9 @@ void startBt() {
 // ---------------- main ----------------
 void setup() {
   Serial.begin(115200);
+  esp_bt_controller_mem_release(ESP_BT_MODE_BLE);   // give unused BLE memory back
+  if (rtcMagic == MAGIC && rtcPending == 1) recovered = true;
+  rtcMagic = 0; rtcPending = 0;
   pinMode(SENSOR_PIN, INPUT_PULLUP);
   pinMode(BOOT_PIN, INPUT_PULLUP);
   tft.init();
@@ -202,6 +215,9 @@ void setup() {
   WiFi.begin(ssid.c_str(), pass.c_str());
   delay(50);
   doorState = lastReading = digitalRead(SENSOR_PIN);
+  if (recovered) {                           // an alert failed before the restart: send it now, before Bluetooth starts
+    pending = true; everAlerted = true; lastAlert = millis(); readySent = true; lineStatus = "resend";
+  }
   draw();
 }
 
@@ -239,7 +255,8 @@ void loop() {
   }
 
   // speaker
-  if (!speakerOn && !spk.isEmpty() && (readySent || readyTries >= MAX_TRIES || now > 45000)) startBt();
+  bool btReady = (readySent || readyTries >= MAX_TRIES) && !pending;
+  if (!speakerOn && !spk.isEmpty() && (btReady || now > 45000)) startBt();
   bool conn = speakerOn && a2dp.is_connected();
   if (conn != lastSpkConn) { lastSpkConn = conn; draw(); }
   if (playing && now - playStart > 4000) playing = false;   // safety if the speaker dropped mid-sound
@@ -257,7 +274,17 @@ void loop() {
   if (pending && !playing && (tries == 0 || canTry)) {
     lastTry = millis();
     tries++;
-    if (sendLine("🚪 มีคนเปิดประตูร้าน SoupMala!") || tries >= MAX_TRIES) pending = false;
+    bool ok = sendLine("🚪 มีคนเปิดประตูร้าน SoupMala!");
+    if (ok) pending = false;
+    else if (tries >= MAX_TRIES) {
+      pending = false;
+      // connection/memory failure while Bluetooth is running: restart and resend before Bluetooth starts
+      if (lastHttpCode < 0 && speakerOn && !recovered) {
+        rtcMagic = MAGIC; rtcPending = 1;
+        delay(500);
+        ESP.restart();
+      }
+    }
   } else if (!readySent && !pending && !playing && readyTries < MAX_TRIES && canTry) {
     lastTry = millis();
     readyTries++;
